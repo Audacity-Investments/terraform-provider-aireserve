@@ -1,0 +1,36 @@
+---
+page_title: "AI Reserve Provider"
+description: |-
+  Manage an AI Reserve organization's teams, budgets, API keys and trace export destinations as code.
+---
+
+# AI Reserve Provider
+
+{{ .Description | trimspace }}
+
+The provider authenticates with a **management token** (`aireserve_mcp_…`) that
+has the Read and Manage permissions. Mint one on the portal's Keys page or with
+`aireserve login`, and pass it as `management_token` or through the
+`AIRESERVE_MCP_TOKEN` environment variable. Teams, budgets and keys created here
+are billed, capped and audited exactly like ones created in the portal.
+
+## Example Usage
+
+{{ tffile "examples/provider/provider.tf" }}
+
+{{ .SchemaMarkdown | trimspace }}
+
+## Secrets
+
+* `aireserve_api_key.key` is the gateway key, shown once at creation. It is kept
+  in state as a sensitive value so other resources and outputs can use it, and
+  is null on an imported key.
+* `aireserve_trace_export_destination.secret` is write-only (Terraform 1.11+):
+  it never enters plan or state. Change `secret_version` to send a new value.
+
+## Errors
+
+A refusal from the admin API (bad input, missing permission, rate limit) is
+surfaced with the operation name, HTTP status and the server's message. A
+resource that was deleted outside Terraform is dropped from state on the next
+refresh and recreated on the next apply.
