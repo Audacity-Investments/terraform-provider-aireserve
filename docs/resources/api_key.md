@@ -3,21 +3,34 @@
 page_title: "aireserve_api_key Resource - AI Reserve"
 subcategory: ""
 description: |-
-  An inference API key of the organization (create_client_api_key, or create_team_api_key when team_id is set; set_api_key_paused; set_api_key_compaction; revoke_client_api_key). The secret is minted once on create and kept in state as key, sensitive: treat the state file as the secret store it is. A key's name, category, owner and compute permission are fixed at mint, so changing one replaces the key (a new secret; the old key is revoked once the new one exists). A key revoked outside Terraform is planned for recreation.
+  An inference API key of the organization (create_client_api_key, or create_team_api_key when team_id is set; set_api_key_paused; set_api_key_compaction; set_api_key_byok_mode; revoke_client_api_key). The secret is minted once on create and kept in state as key, sensitive: treat the state file as the secret store it is. A key's name, category, owner and compute permission are fixed at mint, so changing one replaces the key (a new secret; the old key is revoked on destroy). A key revoked outside Terraform is planned for recreation. Network rules and pause state are applied at mint. Later edits use set_api_key_network_rules or set_api_key_paused. Before replacement (including -replace), resolve all network entries and declare both network lists, paused and byok_mode explicitly. New keys do not inherit omitted controls. Import by key UUID, including for custom workspaces. Match the existing workspace and mint-only fields to adopt a key without replacing it.
 ---
 
 # aireserve_api_key (Resource)
 
-An inference API key of the organization (`create_client_api_key`, or `create_team_api_key` when `team_id` is set; `set_api_key_paused`; `set_api_key_compaction`; `revoke_client_api_key`). The secret is minted once on create and kept in state as `key`, sensitive: treat the state file as the secret store it is. A key's name, category, owner and compute permission are fixed at mint, so changing one replaces the key (a new secret; the old key is revoked once the new one exists). A key revoked outside Terraform is planned for recreation.
+An inference API key of the organization (`create_client_api_key`, or `create_team_api_key` when `team_id` is set; `set_api_key_paused`; `set_api_key_compaction`; `set_api_key_byok_mode`; `revoke_client_api_key`). The secret is minted once on create and kept in state as `key`, sensitive: treat the state file as the secret store it is. A key's name, category, owner and compute permission are fixed at mint, so changing one replaces the key (a new secret; the old key is revoked on destroy). A key revoked outside Terraform is planned for recreation. Network rules and pause state are applied at mint. Later edits use `set_api_key_network_rules` or `set_api_key_paused`. Before replacement (including `-replace`), resolve all network entries and declare both network lists, `paused` and `byok_mode` explicitly. New keys do not inherit omitted controls. Import by key UUID, including for custom workspaces. Match the existing workspace and mint-only fields to adopt a key without replacing it.
 
 ## Example Usage
 
 ```terraform
 # A team key: billed to the team's allocation.
 resource "aireserve_api_key" "ci" {
-  name           = "CI pipeline"
-  team_id        = aireserve_team.platform.id
-  compute_access = "none"
+  name              = "CI pipeline"
+  team_id           = aireserve_team.platform.id
+  compute_access    = "none"
+  byok_mode         = "preferred" # use a matching provider key when available
+  ip_allowlist      = ["203.0.113.0/24", "2001:db8::1"]
+  allowed_countries = ["US", "CA"]
+}
+
+# Omitting either network rule preserves its stored value on an existing
+# key. To clear one restriction, set just that argument to [] and apply.
+
+# A service key in a custom credential workspace. Compute access defaults
+# to none here. Omit workspace_id to mint a key in the default workspace.
+resource "aireserve_api_key" "reports" {
+  name         = "Reports"
+  workspace_id = "abc12345-0000-4000-8000-000000000001"
 }
 
 # A paused key refuses traffic until `paused` is set back to false.
@@ -31,6 +44,36 @@ output "ci_key" {
   value     = aireserve_api_key.ci.key
   sensitive = true
 }
+
+# A key with its own ceiling, an end date and labels.
+resource "aireserve_api_key" "contractor" {
+  name        = "Contractor laptop"
+  user_id     = aireserve_member.ana.id
+  limit_usd   = 100       # refused past this, counted over the window
+  limit_reset = "monthly" # UTC calendar month; omit to count all time
+  expires_at  = "2027-03-31T23:59:59Z"
+  tags = [
+    { key = "team", value = "platform" },
+    { key = "env", value = "dev" },
+  ]
+}
+
+# An organization key whose traffic reports under one of your end customers.
+resource "aireserve_api_key" "acme" {
+  name            = "Acme portal"
+  end_customer_id = "acme-corp"
+}
+
+# A key with its own rate limits: requests and tokens per
+# calendar minute and per UTC day; a request past a window is refused with a
+# 429 and a Retry-After.
+resource "aireserve_api_key" "widget" {
+  name = "Acme widget"
+  rate_limit = {
+    requests_per_minute = 600
+    tokens_per_day      = 20000000
+  }
+}
 ```
 
 <!-- schema generated by tfplugindocs -->
@@ -38,25 +81,61 @@ output "ci_key" {
 
 ### Required
 
-- `name` (String) Human-readable key name, unique within the organization.
+- `name` (String) Human-readable key name, unique among active keys in the same credential workspace (case-insensitive).
 
 ### Optional
 
+- `allowed_countries` (Set of String) Up to 250 ISO 3166-1 alpha-2 country codes. Intersects with the organization's country rules. Omit to preserve the stored allowlist. Set `[]` to remove the key's restriction.
+- `byok_mode` (String) Whether requests use the organization's provider key: `inherit` (the default at mint), `disabled`, `preferred` or `required`. Omit to keep an existing key's mode, including on import. Set `inherit` to remove the override. Changes do not replace the API key.
 - `category` (String) Grouping label; the managed connect-flow categories are refused.
 - `compaction_enabled` (Boolean) Compact all traffic on the key at the gateway.
-- `compute_access` (String) Compute permission for GPU infrastructure and training: `none`, `read` or `manage`. Left out, the key gets the most its shape allows, as the portal pre-ticks it: `manage` for an organization key, `read` for a team key, and for a key bound to a member what the server grants their role (`manage` for an enterprise admin, `read` for a member), known after apply. A team key cannot hold `manage`, and a member's key asking for `manage` is minted with `read`.
-- `paused` (Boolean) `true` refuses traffic on the key until it is set back; budget, attribution and history are untouched. Applying a state the key is already in changes nothing.
-- `team_id` (String) Attribute the key to this team (a team key, `create_team_api_key`). Exclusive with `user_id`.
-- `user_id` (String) Bind the key to this member for attribution and their quota; omit for an organization key. Exclusive with `team_id`.
+- `compute_access` (String) Compute permission for GPU infrastructure and training: `none`, `read` or `manage`. In a custom workspace only `none` is allowed and is the default. In the default workspace, the key gets the most its shape allows when omitted: `manage` for an organization key, `read` for a team key, and for a key bound to a member what the server grants their role (`manage` for an enterprise admin, `read` for a member), known after apply. A team key cannot hold `manage`, and a member's key asking for `manage` is minted with `read`.
+- `end_customer_id` (String) For an organization key: the end customer its traffic reports under, for `aireserve_customer_budget` and `aireserve_customer_model_policy`. Fixed at mint. Not for member keys, team keys or custom workspaces.
+- `expires_at` (String) When the key stops working, RFC 3339 (`2027-12-31T23:59:59Z`), in the future when set. Use millisecond precision or coarser. Extra trailing zeros are allowed. A request after it is refused with `401 api_key_expired`. Updated in place. Changing only the spelling of the same instant (for example, `+02:00` to `Z`) updates state without writing the expiry. On replacement, the expiry must be known at plan time and still in the future, even if unchanged.
+- `ip_allowlist` (Set of String) Up to 100 source IPv4/IPv6 addresses or CIDRs. Omit to preserve the stored allowlist, including after import. Set `[]` to allow any source address.
+- `limit_reset` (String) The window `limit_usd` counts over: `daily` (UTC day), `weekly` (ISO week from Monday) or `monthly` (calendar month). Left out, the limit counts all time and never resets. Needs `limit_usd`.
+- `limit_usd` (Number) A spend ceiling for the key in USD (whole cents), counted over `limit_reset`'s window; a request past it is refused with `402 usage_cap_exceeded`. Up to 1,000,000. Left out: no limit of its own (the team's and the member's budgets still apply). Updated in place; needs a server with `set_api_key_limit`.
+- `paused` (Boolean) `true` refuses traffic without changing attribution, budget or history. New keys start active unless paused. Omit to preserve the current status, including on import. Set `false` to resume.
+- `rate_limit` (Attributes) The key's own rate limits (`set_api_key_rate_limit`). Requests and tokens per calendar minute and per UTC day, each a whole number or left out for no limit of that kind (`0` refuses every request). A request past a window is refused with `429 RATE_LIMIT_EXCEEDED` and a `Retry-After` to the window's end. Token windows are checked against what the window already holds and counted after the response, so one request may overshoot them. Declare at least one of the four; leave the block out for no limits of its own. (see [below for nested schema](#nestedatt--rate_limit))
+- `tags` (Attributes List) Up to five `key` / `value` labels, keys unique (case-insensitively) and without `:`; `value` may be left out. The list replaces the key's tags on every apply. Filter keys by them with `aireserve_api_keys`' `tag`. (see [below for nested schema](#nestedatt--tags))
+- `team_id` (String) Attribute the key to this team (a team key, `create_team_api_key`). Exclusive with `user_id` and `end_customer_id`.
+- `user_id` (String) Bind the key to this member for attribution and their quota; omit for an organization key. Exclusive with `team_id` and `end_customer_id`.
+- `workspace_id` (String) Custom credential workspace ID (lowercase UUID). For the default workspace omit this argument; do not pass its UUID. Immutable. Declare the matching ID when importing a custom workspace credential.
 
 ### Read-Only
 
 - `created_at` (String)
+- `expired` (Boolean) `true` once `expires_at` has passed: requests on the key are refused.
 - `id` (String) The key id.
 - `key` (String, Sensitive) The full secret, from the create outcome. Null on an imported key: the secret was shown once at mint and is stored nowhere.
 - `last_used_at` (String) Null until the key is first used.
+- `limit_remaining_usd` (Number) What the key may still spend in the current window; null without a limit.
 - `masked_key` (String) `prefix…suffix`, as the portal shows it.
 - `scope` (String) `organization`, `user` or `team`.
+- `window_started_at` (String) Start of the current window; null when the limit never resets or there is none.
+- `window_usage_usd` (Number) What the key spent in the current window; 0 without a limit.
+
+<a id="nestedatt--rate_limit"></a>
+### Nested Schema for `rate_limit`
+
+Optional:
+
+- `requests_per_day` (Number) Requests per UTC day.
+- `requests_per_minute` (Number) Requests per calendar minute.
+- `tokens_per_day` (Number) Tokens per UTC day.
+- `tokens_per_minute` (Number) Tokens (prompt and completion) per calendar minute.
+
+
+<a id="nestedatt--tags"></a>
+### Nested Schema for `tags`
+
+Required:
+
+- `key` (String)
+
+Optional:
+
+- `value` (String)
 
 ## Import
 
@@ -66,6 +145,9 @@ The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/c
 
 ```shell
 # The key's secret is shown once at creation and cannot be read back, so an
-# imported key has a null `key` attribute.
+# imported key has a null `key` attribute. Omit ip_allowlist and
+# allowed_countries to leave existing network restrictions in place.
+# Import by key UUID in every workspace. For a custom workspace, declare
+# its workspace_id in the resource configuration before importing.
 terraform import aireserve_api_key.ci <key-id>
 ```

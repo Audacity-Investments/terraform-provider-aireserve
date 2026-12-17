@@ -62,8 +62,10 @@ release:
   github:
     owner: Audacity-Investments
     name: terraform-provider-aireserve
-  # A rerun against an existing release updates its assets instead of failing.
-  mode: replace
+  # Preserve release notes. Reruns still attempt asset uploads: missing
+  # files can be added, but existing names fail without replace_existing_artifacts.
+  # Never replace published checksums or signatures; release a new version.
+  mode: keep-existing
   extra_files:
     - glob: "terraform-registry-manifest.json"
       name_template: "{{ .ProjectName }}_{{ .Version }}_manifest.json"

@@ -16,6 +16,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -35,11 +36,15 @@ var Version = "dev"
 
 func userAgent() string { return "terraform-provider-aireserve/" + Version }
 
-// Client calls /v1/admin as one management token.
+// Client calls /v1/admin as one management token, held directly or
+// exchanged from the pipeline's OIDC token (see federation.go).
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	baseURL  string
+	token    string
+	fed      *federated
+	http     *http.Client
+	schemaMu sync.Mutex
+	inputs   map[string]map[string]json.RawMessage
 	// OnConfirm, when set, is told the consent line of every high-stakes
 	// operation the client confirms on the caller's behalf (see Call).
 	OnConfirm func(ctx context.Context, op, summary, note string)
@@ -54,8 +59,49 @@ func New(baseURL, token string) *Client {
 	return &Client{
 		baseURL: strings.TrimRight(baseURL, "/"),
 		token:   token,
-		http:    &http.Client{Timeout: 120 * time.Second},
+		http: &http.Client{
+			Timeout: 120 * time.Second,
+			// Both token exchanges and admin operations can carry write-only
+			// values. Only send them to the configured gateway.
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
+}
+
+// RequireInputs checks the deployed operation schema before sending fields
+// an older server could silently discard. Cache names per configured client,
+// never globally: the catalog depends on the token's admin and scopes.
+func (c *Client) RequireInputs(ctx context.Context, op string, fields []string) error {
+	c.schemaMu.Lock()
+	defer c.schemaMu.Unlock()
+	if c.inputs == nil {
+		res, err := c.request(ctx, http.MethodGet, "ops", nil)
+		if err != nil {
+			return fmt.Errorf("check admin capabilities: %w", err)
+		}
+		defer res.Body.Close()
+		var catalog struct {
+			Ops []struct {
+				ID          string `json:"id"`
+				InputSchema struct {
+					Properties map[string]json.RawMessage `json:"properties"`
+				} `json:"inputSchema"`
+			} `json:"ops"`
+		}
+		if res.StatusCode != http.StatusOK || json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&catalog) != nil {
+			return fmt.Errorf("could not verify the admin operation catalog (HTTP %d); operation not sent", res.StatusCode)
+		}
+		c.inputs = make(map[string]map[string]json.RawMessage, len(catalog.Ops))
+		for _, entry := range catalog.Ops {
+			c.inputs[entry.ID] = entry.InputSchema.Properties
+		}
+	}
+	for _, field := range fields {
+		if _, ok := c.inputs[op][field]; !ok {
+			return fmt.Errorf("the admin API does not advertise %s.%s to this token; check the server version and permissions. Operation not sent", op, field)
+		}
+	}
+	return nil
 }
 
 // Outcome is the executed envelope: status "executed", with ok, the human
@@ -93,7 +139,7 @@ func (e *Error) Error() string {
 // A Read that sees it drops the resource from state.
 func IsNotFound(err error) bool {
 	var e *Error
-	return errors.As(err, &e) && e.Status == "executed" && e.Code == "not_found"
+	return errors.As(err, &e) && e.HTTPStatus == http.StatusNotFound && e.Status == "executed" && e.Code == "not_found"
 }
 
 // envelope is every body the door answers with: the executed outcome, a
@@ -112,21 +158,42 @@ type answer struct {
 	envelope
 }
 
-func (c *Client) post(ctx context.Context, op string, body []byte) (*answer, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+"/v1/admin/"+op, bytes.NewReader(body))
-	if err != nil {
-		return nil, fmt.Errorf("%s: build request: %w", op, err)
+// The catalog and operations use the same credential. A 401 on an exchanged
+// token can mean early expiry: refresh it and replay the same bytes once.
+func (c *Client) request(ctx context.Context, method, op string, body []byte) (*http.Response, error) {
+	for retry := false; ; retry = true {
+		token, err := c.bearer(ctx)
+		if err != nil {
+			return nil, err
+		}
+		req, err := http.NewRequestWithContext(ctx, method, c.baseURL+"/v1/admin/"+op, bytes.NewReader(body))
+		if err != nil {
+			return nil, fmt.Errorf("build request: %w", err)
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		if method == http.MethodPost {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		req.Header.Set("Accept", "application/json")
+		req.Header.Set("User-Agent", userAgent())
+		res, err := c.http.Do(req)
+		if err != nil || res.StatusCode != http.StatusUnauthorized || c.fed == nil || retry {
+			return res, err
+		}
+		res.Body.Close()
+		c.forget(token)
 	}
-	req.Header.Set("Authorization", "Bearer "+c.token)
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", userAgent())
+}
 
-	res, err := c.http.Do(req)
+func (c *Client) post(ctx context.Context, op string, body []byte) (*answer, error) {
+	res, err := c.request(ctx, http.MethodPost, op, body)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", op, err)
 	}
 	defer res.Body.Close()
+	if res.StatusCode >= 300 && res.StatusCode < 400 {
+		return nil, &Error{Op: op, HTTPStatus: res.StatusCode, Message: "unexpected redirect from the admin API"}
+	}
 	raw, err := io.ReadAll(io.LimitReader(res.Body, 8<<20))
 	if err != nil {
 		return nil, fmt.Errorf("%s: read response: %w", op, err)
@@ -135,7 +202,18 @@ func (c *Client) post(ctx context.Context, op string, body []byte) (*answer, err
 	a := &answer{status: res.StatusCode, retryAfter: res.Header.Get("Retry-After")}
 	if len(bytes.TrimSpace(raw)) > 0 {
 		if err := json.Unmarshal(raw, &a.envelope); err != nil {
-			return nil, &Error{Op: op, HTTPStatus: res.StatusCode, Message: fmt.Sprintf("unexpected response: %s", truncate(raw))}
+			// A truncated create response may contain a freshly minted secret.
+			return nil, &Error{Op: op, HTTPStatus: res.StatusCode, Message: "unexpected response: invalid JSON"}
+		}
+	}
+	if a.status == http.StatusNotFound && a.Status == "executed" {
+		// Only explicit ok:false can retire a resource. An omitted or null ok
+		// decodes to the zero value in Outcome just like false.
+		var result struct {
+			OK *bool `json:"ok"`
+		}
+		if json.Unmarshal(raw, &result) != nil || result.OK == nil || *result.OK {
+			return nil, &Error{Op: op, HTTPStatus: a.status, Message: "unexpected not-found response"}
 		}
 	}
 	return a, nil
@@ -156,13 +234,31 @@ func (c *Client) Call(ctx context.Context, op string, input any, out any) (*Outc
 	if err != nil {
 		return nil, fmt.Errorf("%s: encode input: %w", op, err)
 	}
+	// Older deployments silently discard unknown fields. Even a read or a
+	// delete would then address the default workspace's credential. Check the
+	// actual top-level input here, including callers that bypass provider.call.
+	var scope struct {
+		WorkspaceID json.RawMessage `json:"workspaceId"`
+	}
+	if err := json.Unmarshal(body, &scope); err != nil {
+		return nil, fmt.Errorf("%s: expected an operation input object", op)
+	}
+	if scope.WorkspaceID != nil {
+		var id string
+		if json.Unmarshal(scope.WorkspaceID, &id) != nil || id == "" {
+			return nil, fmt.Errorf("%s: workspaceId must be a nonempty string or omitted", op)
+		}
+		if err := c.RequireInputs(ctx, op, []string{"workspaceId"}); err != nil {
+			return nil, err
+		}
+	}
 	a, err := c.post(ctx, op, body)
 	if err != nil {
 		return nil, err
 	}
 	if a.Status == "needs_confirmation" {
-		if a.ConfirmToken == "" {
-			return nil, &Error{Op: op, HTTPStatus: a.status, Status: a.Status, Message: "the server asked for confirmation without a confirmToken"}
+		if a.status != http.StatusPreconditionRequired || strings.TrimSpace(a.ConfirmToken) == "" || a.Summary == "" {
+			return nil, &Error{Op: op, HTTPStatus: a.status, Status: a.Status, Message: "invalid confirmation proposal"}
 		}
 		if c.OnConfirm != nil {
 			c.OnConfirm(ctx, op, a.Summary, a.ConfirmNote)
@@ -228,12 +324,4 @@ func (a *answer) outcome(op string, out any) (*Outcome, error) {
 	}
 	outcome := a.Outcome
 	return &outcome, nil
-}
-
-func truncate(raw []byte) string {
-	s := strings.TrimSpace(string(raw))
-	if len(s) > 200 {
-		return s[:200] + "…"
-	}
-	return s
 }

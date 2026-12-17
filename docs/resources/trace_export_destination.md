@@ -3,46 +3,81 @@
 page_title: "aireserve_trace_export_destination Resource - AI Reserve"
 subcategory: ""
 description: |-
-  A trace export destination (add_trace_export_destination, update_trace_export_destination, set_trace_export_destination_enabled, remove_trace_export_destination): where the gateway pushes one metadata-only event per settled request. One resource, one kind, with that kind's settings. secret is write-only: it is sent to the server, stored encrypted there, never read back and not kept in state; to rotate it, change secret_version alongside the new value.
+  A trace export destination (add_trace_export_destination, update_trace_export_destination, set_trace_export_destination_enabled, remove_trace_export_destination): where the gateway sends metadata-only events for selected requests. All kinds support sampling and filters. A filter omitted at creation is unrestricted. Importing a destination without declaring its sampling rate or filters preserves them. secret_wo is write-only: it is sent to the server, stored encrypted there, never read back and not kept in state; to rotate it, change secret_wo_version alongside the new value.
 ---
 
 # aireserve_trace_export_destination (Resource)
 
-A trace export destination (`add_trace_export_destination`, `update_trace_export_destination`, `set_trace_export_destination_enabled`, `remove_trace_export_destination`): where the gateway pushes one metadata-only event per settled request. One resource, one `kind`, with that kind's settings. `secret` is write-only: it is sent to the server, stored encrypted there, never read back and not kept in state; to rotate it, change `secret_version` alongside the new value.
+A trace export destination (`add_trace_export_destination`, `update_trace_export_destination`, `set_trace_export_destination_enabled`, `remove_trace_export_destination`): where the gateway sends metadata-only events for selected requests. All kinds support sampling and filters. A filter omitted at creation is unrestricted. Importing a destination without declaring its sampling rate or filters preserves them. `secret_wo` is write-only: it is sent to the server, stored encrypted there, never read back and not kept in state; to rotate it, change `secret_wo_version` alongside the new value.
 
 ## Example Usage
 
 ```terraform
-# OTLP collector. `secret` is write-only (Terraform 1.11+): it is sent when
-# `secret_version` changes and never stored in plan or state.
+# OTLP collector. `secret_wo` is write-only (Terraform 1.11.1+): it is sent when
+# `secret_wo_version` changes and never stored in plan or state. Supply it from
+# an ephemeral variable so it never lands in a plan file either.
 resource "aireserve_trace_export_destination" "honeycomb" {
-  kind           = "otlp"
-  name           = "Honeycomb"
-  endpoint       = "https://api.honeycomb.io"
-  auth_header    = "x-honeycomb-team"
-  secret         = var.honeycomb_key
-  secret_version = "1"
+  kind                  = "otlp"
+  name                  = "Honeycomb"
+  endpoint              = "https://api.honeycomb.io"
+  auth_header           = "x-honeycomb-team"
+  secret_wo             = var.honeycomb_key
+  secret_wo_version     = "1"
+  allowed_workspace_ids = [aireserve_credential_workspace.production.id]
+  allowed_team_ids      = [aireserve_team.platform.id]
+  allowed_models        = ["gpt-5.4"]
+  sampling_rate         = 0.25 # sample a quarter of matching events
 }
 
 # Signed webhook.
 resource "aireserve_trace_export_destination" "audit" {
-  kind           = "webhook"
-  name           = "Audit sink"
-  url            = "https://hooks.example.com/aireserve"
-  secret         = var.webhook_signing_secret
-  secret_version = "1"
+  kind              = "webhook"
+  name              = "Audit sink"
+  url               = "https://hooks.example.com/aireserve"
+  secret_wo         = var.webhook_signing_secret
+  secret_wo_version = "1"
 }
 
 # Datadog, disabled until the tags are agreed.
 resource "aireserve_trace_export_destination" "datadog" {
-  kind           = "datadog"
-  name           = "Datadog"
-  site           = "datadoghq.com"
-  service        = "ai-gateway"
-  tags           = ["env:prod"]
-  secret         = var.datadog_api_key
-  secret_version = "1"
-  enabled        = false
+  kind              = "datadog"
+  name              = "Datadog"
+  site              = "datadoghq.com"
+  service           = "ai-gateway"
+  tags              = ["env:prod"]
+  secret_wo         = var.datadog_api_key
+  secret_wo_version = "1"
+  enabled           = false
+}
+
+# Langfuse: the public key here, the secret key write-only.
+resource "aireserve_trace_export_destination" "langfuse" {
+  kind              = "langfuse"
+  name              = "Langfuse"
+  public_key        = "pk-lf-…"
+  secret_wo         = var.langfuse_secret_key
+  secret_wo_version = "1"
+}
+
+# An S3 bucket: one NDJSON object per batch under <prefix>YYYY/MM/DD/HH/.
+# The credential is one write-only string, ACCESS_KEY_ID:SECRET_ACCESS_KEY.
+resource "aireserve_trace_export_destination" "lake" {
+  kind              = "s3"
+  name              = "Trace lake"
+  bucket            = "acme-ai-traces"
+  region            = "eu-west-1"
+  prefix            = "llm/traces/"
+  secret_wo         = "${var.traces_access_key_id}:${var.traces_secret_access_key}"
+  secret_wo_version = "1"
+}
+
+# LangSmith: llm runs in a project.
+resource "aireserve_trace_export_destination" "langsmith" {
+  kind              = "langsmith"
+  name              = "LangSmith"
+  project           = "gateway-prod"
+  secret_wo         = var.langsmith_api_key
+  secret_wo_version = "1"
 }
 ```
 
@@ -51,18 +86,29 @@ resource "aireserve_trace_export_destination" "datadog" {
 
 ### Required
 
-- `kind` (String) `otlp` (an OpenTelemetry collector), `webhook` (signed JSON batches) or `datadog` (Datadog Logs). Changing it replaces the destination.
+- `kind` (String) `otlp` (an OpenTelemetry collector), `webhook` (signed JSON batches), `datadog` (Datadog Logs), `langfuse` (traces and generations), `s3` (hourly NDJSON objects in a bucket) or `langsmith` (llm runs in a project). Changing it replaces the destination.
 - `name` (String) A label for the portal.
 
 ### Optional
 
 > **NOTE**: [Write-only arguments](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments) are supported in Terraform 1.11 and later.
 
+- `allowed_api_key_ids` (Set of String) Export events only for these API key IDs, not their secrets. Supply 1–100 entries. Removing a filter previously applied by Terraform clears it.
+- `allowed_models` (Set of String) Export events only for these served model IDs. Supply 1–100 entries. Removing a filter previously applied by Terraform clears it.
+- `allowed_team_ids` (Set of String) Match the team recorded on the usage event, not other teams that grant workspace access. Supply 1–100 entries. Removing a filter previously applied by Terraform clears it.
+- `allowed_workspace_ids` (Set of String) Only requests owned by these credential workspaces. Use the default workspace UUID to include keyless requests. All configured filters must match. Supply 1–100 entries. Removing a filter previously applied by Terraform clears it.
 - `auth_header` (String) otlp: the header the secret is sent in (default `Authorization: Bearer`), e.g. `x-honeycomb-team`.
-- `enabled` (Boolean) `false` pauses delivery; settings and secret are kept.
-- `endpoint` (String) otlp: collector base URL (https, public host); the gateway posts to `<endpoint>/v1/traces`.
-- `secret` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The destination's auth secret: the collector token (otlp, optional), the webhook signing secret (16+ characters, required) or the Datadog API key (required). Write-only (Terraform 1.11+): sent on create and whenever `secret_version` changes, stored encrypted on the server, never read back, and never in plan or state.
-- `secret_version` (String) Any string; change it together with `secret` to have the new value sent. A changed `secret` alone is invisible to the plan, because the value is write-only.
+- `base_url` (String) langfuse: the host as an https origin, no path or trailing slash (default `https://cloud.langfuse.com`; `https://us.cloud.langfuse.com` or a self-hosted instance). The gateway posts to `<base_url>/api/public/ingestion`. Changing the host or public key requires the matching secret and a new version.
+- `bucket` (String) s3: the bucket name, lowercase as AWS shows it.
+- `enabled` (Boolean) `false` creates a paused destination. Disabling pauses delivery before other edits; enabling resumes it only after edits succeed. Defaults to `true` at creation. Omit to keep the current setting.
+- `endpoint` (String) otlp: collector base URL (https, public host); the gateway posts to `<endpoint>/v1/traces`. langsmith: the API host (default `https://api.smith.langchain.com`; `https://eu.api.smith.langchain.com` or a self-hosted one). s3: only for an S3-compatible store outside AWS (`https://host[:port]`, no path); omit for Amazon S3.
+- `prefix` (String) s3: the key prefix the hourly folders go under (default `aireserve-traces/`). The server stores it folder-style (no leading slash, one trailing slash); state keeps the value as declared while it names the same folder. Objects land at `<prefix>YYYY/MM/DD/HH/<batch_id>.ndjson`.
+- `project` (String) langsmith: the tracing project runs are filed under.
+- `public_key` (String) langfuse: the project's public key (`pk-lf-…`); the secret key goes in `secret_wo`.
+- `region` (String) s3: the bucket's region (`us-east-1`), or an S3-compatible store's signing region (`auto`) when `endpoint` is set.
+- `sampling_rate` (Number) Fraction of matching events to export, from `0` (none) to `1` (all). Defaults to `1` at creation and when removing a rate previously applied by Terraform.
+- `secret_wo` (String, Sensitive, [Write-only](https://developer.hashicorp.com/terraform/language/resources/ephemeral#write-only-arguments)) The destination's auth secret: the collector token (otlp, optional), the webhook signing secret (16+ characters), the Datadog API key, the Langfuse secret key (`sk-lf-…`), the S3 credential as one string `ACCESS_KEY_ID:SECRET_ACCESS_KEY`, or the LangSmith API key (`lsv2_…`); required for every kind but otlp. Write-only (Terraform 1.11.1+): sent on create and whenever `secret_wo_version` changes, stored encrypted on the server, never read back, and never in plan or state. Supply it from an ephemeral variable or an ephemeral resource.
+- `secret_wo_version` (String) Any string; change it together with `secret_wo` to have the new value sent. A changed `secret_wo` alone is invisible to the plan, because the value is write-only.
 - `service` (String) datadog: `service` on every log entry (default `aireserve`).
 - `site` (String) datadog: the Datadog site, e.g. `datadoghq.com`, `datadoghq.eu`, `us5.datadoghq.com`.
 - `tags` (List of String) datadog: extra `key:value` tags.
@@ -73,6 +119,7 @@ resource "aireserve_trace_export_destination" "datadog" {
 - `created_at` (String)
 - `has_secret` (Boolean) Whether the server holds a secret for it.
 - `id` (String) The ID of this resource.
+- `langfuse_project_id` (String) Project ID of an imported Langfuse v4 OTLP preset. Set this in the portal. The `langfuse` ingestion API kind uses `public_key` instead.
 - `secret_suffix` (String) The stored secret's last characters, for recognition.
 - `updated_at` (String)
 
@@ -83,7 +130,7 @@ Import is supported using the following syntax:
 The [`terraform import` command](https://developer.hashicorp.com/terraform/cli/commands/import) can be used, for example:
 
 ```shell
-# The secret is never read back; set `secret` and `secret_version` after import
+# The secret is never read back; set `secret_wo` and `secret_wo_version` after import
 # to rotate it.
 terraform import aireserve_trace_export_destination.honeycomb <destination-id>
 ```

@@ -28,6 +28,9 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(fake.Close)
 	t.Setenv(admin.TokenEnv, testToken)
 	t.Setenv(admin.BaseURLEnv, fake.server.URL)
+	t.Setenv(admin.FederationPolicyEnv, "")
+	t.Setenv(admin.OIDCTokenEnv, "")
+	t.Setenv(admin.OIDCTokenFileEnv, "")
 	return &harness{
 		fake: fake,
 		factories: map[string]func() (tfprotov6.ProviderServer, error){
@@ -46,14 +49,10 @@ func TestMain(m *testing.M) {
 }
 
 func TestProviderRefusesWithoutToken(t *testing.T) {
-	fake := newFakeAdmin(testToken)
-	defer fake.Close()
+	h := newHarness(t)
 	t.Setenv(admin.TokenEnv, "")
-	t.Setenv(admin.BaseURLEnv, fake.server.URL)
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
-			"aireserve": providerserver.NewProtocol6WithError(New("test")()),
-		},
+		ProtoV6ProviderFactories: h.factories,
 		Steps: []resource.TestStep{{
 			Config:      `resource "aireserve_team" "t" { name = "Platform" }`,
 			ExpectError: regexpMust("Missing management token"),
@@ -62,17 +61,35 @@ func TestProviderRefusesWithoutToken(t *testing.T) {
 }
 
 func TestProviderSurfacesRefusals(t *testing.T) {
-	fake := newFakeAdmin("another-token")
-	defer fake.Close()
-	t.Setenv(admin.TokenEnv, testToken)
-	t.Setenv(admin.BaseURLEnv, fake.server.URL)
+	h := newHarness(t)
+	t.Setenv(admin.TokenEnv, "another-token")
 	resource.Test(t, resource.TestCase{
-		ProtoV6ProviderFactories: map[string]func() (tfprotov6.ProviderServer, error){
-			"aireserve": providerserver.NewProtocol6WithError(New("test")()),
-		},
+		ProtoV6ProviderFactories: h.factories,
 		Steps: []resource.TestStep{{
 			Config:      `resource "aireserve_team" "t" { name = "Platform" }`,
 			ExpectError: regexpMust(`create_team failed[\s\S]*invalid_token[\s\S]*HTTP 401`),
+		}},
+	})
+}
+
+// A provider argument that is only known after apply is refused with the fix,
+// instead of being read as empty and failing later on the first call.
+func TestProviderRefusesUnknownConfiguration(t *testing.T) {
+	h := newHarness(t)
+	resource.Test(t, resource.TestCase{
+		ProtoV6ProviderFactories: h.factories,
+		Steps: []resource.TestStep{{
+			Config: `
+resource "terraform_data" "gateway" {
+  input = "` + h.fake.server.URL + `"
+}
+
+provider "aireserve" {
+  base_url = terraform_data.gateway.output
+}
+
+resource "aireserve_team" "t" { name = "Platform" }`,
+			ExpectError: regexpMust(`Unknown base URL[\s\S]*not known at plan time`),
 		}},
 	})
 }

@@ -1,0 +1,1 @@
+terraform import aireserve_credential_workspace.analytics aed81370-f79d-4dd0-8020-d580b7a41737

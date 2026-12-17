@@ -1,3 +1,3 @@
-# The secret is never read back; set `secret` and `secret_version` after import
+# The secret is never read back; set `secret_wo` and `secret_wo_version` after import
 # to rotate it.
 terraform import aireserve_trace_export_destination.honeycomb <destination-id>

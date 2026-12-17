@@ -21,6 +21,7 @@ type teamDataModel struct {
 	MemberCount       types.Int64   `tfsdk:"member_count"`
 	AllocationUsd     types.Float64 `tfsdk:"allocation_usd"`
 	TeamKeysBudgetUsd types.Float64 `tfsdk:"team_keys_budget_usd"`
+	RateLimit         types.Object  `tfsdk:"rate_limit"`
 	SpendUsd          types.Float64 `tfsdk:"spend_usd"`
 	BudgetPeriod      types.String  `tfsdk:"budget_period"`
 }
@@ -46,6 +47,7 @@ func (d *teamDataSource) Schema(_ context.Context, _ datasource.SchemaRequest, r
 			"member_count":         schema.Int64Attribute{Computed: true},
 			"allocation_usd":       schema.Float64Attribute{MarkdownDescription: "The subtree's total allocation this period; null when none is set.", Computed: true},
 			"team_keys_budget_usd": schema.Float64Attribute{MarkdownDescription: "What the team's own keys may spend of it; null when none is set.", Computed: true},
+			"rate_limit":           rateLimitReadOnly("The team's rate limits."),
 			"spend_usd":            schema.Float64Attribute{MarkdownDescription: "Spend across the subtree this period.", Computed: true},
 			"budget_period":        schema.StringAttribute{MarkdownDescription: "`daily`, `monthly` or `total`: the organization's period.", Computed: true},
 		},
@@ -72,6 +74,7 @@ func (d *teamDataSource) Read(ctx context.Context, req datasource.ReadRequest, r
 	cfg.MemberCount = types.Int64Value(read.MemberCount)
 	cfg.AllocationUsd = floatOrNull(read.AllocatedUsd)
 	cfg.TeamKeysBudgetUsd = floatOrNull(read.TeamKeysBudgetUsd)
+	cfg.RateLimit = rateLimitObjectOrNull(ctx, read.rateLimitRead, &resp.Diagnostics)
 	cfg.SpendUsd = types.Float64Value(read.SpendUsd)
 	cfg.BudgetPeriod = types.StringValue(read.BudgetPeriod)
 	resp.Diagnostics.Append(resp.State.Set(ctx, &cfg)...)

@@ -26,6 +26,8 @@ type teamRead struct {
 	SpendUsd          float64  `json:"spendUsd"`
 	OwnSpendUsd       float64  `json:"ownSpendUsd"`
 	BudgetPeriod      string   `json:"budgetPeriod"`
+	// The team's own rate limits (AIR-1879), on its budget row; absent on an older server.
+	rateLimitRead
 }
 
 type teamModel struct {

@@ -1,5 +1,6 @@
-// terraform-provider-aireserve manages an AI Reserve organization's teams,
-// budgets, API keys and trace export destinations over the admin API.
+// terraform-provider-aireserve manages an AI Reserve organization (teams,
+// members, budgets, API keys, provider credentials, policies, routing, branding
+// and trace export destinations) over the admin API.
 package main
 
 import (

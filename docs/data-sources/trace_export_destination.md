@@ -3,12 +3,12 @@
 page_title: "aireserve_trace_export_destination Data Source - AI Reserve"
 subcategory: ""
 description: |-
-  One trace export destination by id (get_trace_export_destination): kind, name, settings and enabled state; never the secret.
+  One trace export destination by id (get_trace_export_destination): kind, name, settings, sampling rate, filters and enabled state; never the secret.
 ---
 
 # aireserve_trace_export_destination (Data Source)
 
-One trace export destination by id (`get_trace_export_destination`): kind, name, settings and enabled state; never the secret.
+One trace export destination by id (`get_trace_export_destination`): kind, name, settings, sampling rate, filters and enabled state; never the secret.
 
 ## Example Usage
 
@@ -27,14 +27,26 @@ output "honeycomb_enabled" {
 
 ### Read-Only
 
+- `allowed_api_key_ids` (Set of String) API key IDs, or null when unrestricted.
+- `allowed_models` (Set of String) Model IDs, or null when unrestricted.
+- `allowed_team_ids` (Set of String) Team IDs matched against usage events, or null when unrestricted.
+- `allowed_workspace_ids` (Set of String) Credential workspace IDs, or null when unrestricted.
 - `auth_header` (String) otlp only.
+- `base_url` (String) Langfuse ingestion API host.
+- `bucket` (String) S3 bucket name.
 - `created_at` (String)
 - `enabled` (Boolean)
-- `endpoint` (String) otlp only.
+- `endpoint` (String) Collector URL for OTLP, LangSmith API host or custom S3-compatible endpoint.
 - `has_secret` (Boolean)
 - `id` (String) The ID of this resource.
-- `kind` (String) `otlp`, `webhook` or `datadog`.
+- `kind` (String) `otlp`, `webhook`, `datadog`, `langfuse`, `s3` or `langsmith`.
+- `langfuse_project_id` (String) Public project ID for the Langfuse v4 OTLP preset.
 - `name` (String)
+- `prefix` (String) S3 object key prefix as stored, including the trailing slash.
+- `project` (String) LangSmith project name.
+- `public_key` (String) Public project key for the Langfuse ingestion API.
+- `region` (String) S3 signing region.
+- `sampling_rate` (Number) Fraction of matching events to export, from 0 to 1.
 - `secret_suffix` (String)
 - `service` (String) datadog only.
 - `site` (String) datadog only.

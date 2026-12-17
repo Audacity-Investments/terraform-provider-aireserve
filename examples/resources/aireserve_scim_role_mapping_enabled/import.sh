@@ -1,0 +1,1 @@
+terraform import aireserve_scim_role_mapping_enabled.org organization

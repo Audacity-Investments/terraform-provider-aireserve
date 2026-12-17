@@ -1,7 +1,7 @@
 ---
 page_title: "AI Reserve Provider"
 description: |-
-  Manage an AI Reserve organization's teams, budgets, API keys and trace export destinations as code.
+  Manage an AI Reserve organization as code: teams, members, budgets, API keys, provider credentials, policies, routing, trace export and SCIM group mappings.
 ---
 
 # AI Reserve Provider
@@ -11,8 +11,21 @@ description: |-
 The provider authenticates with a **management token** (`aireserve_mcp_…`) that
 has the Read and Manage permissions. Mint one on the portal's Keys page or with
 `aireserve login`, and pass it as `management_token` or through the
-`AIRESERVE_MCP_TOKEN` environment variable. Teams, budgets and keys created here
-are billed, capped and audited exactly like ones created in the portal.
+`AIRESERVE_MCP_TOKEN` environment variable. Everything created or changed here
+is billed, capped and audited exactly like the same change made in the portal.
+
+For OIDC, create `aireserve_federation_policy` with an independent credential,
+then configure the runner with its ID and the runner's OIDC token. Policies
+are immutable. A replacement gets a new ID. The provider refuses to delete
+or replace the policy it uses to sign in.
+
+## Upgrading from 0.1.0
+
+Use Terraform 1.11.1 or newer. Before the first plan with provider 0.6.0,
+rename `secret` and `secret_version` on `aireserve_trace_export_destination`
+to `secret_wo` and `secret_wo_version`. Keep the same version value to avoid
+rotating the secret. The provider upgrades state in place, not configuration.
+Existing credentials stay in the default workspace.
 
 ## Example Usage
 
@@ -24,9 +37,112 @@ are billed, capped and audited exactly like ones created in the portal.
 
 * `aireserve_api_key.key` is the gateway key, shown once at creation. It is kept
   in state as a sensitive value so other resources and outputs can use it, and
-  is null on an imported key.
-* `aireserve_trace_export_destination.secret` is write-only (Terraform 1.11+):
-  it never enters plan or state. Change `secret_version` to send a new value.
+  is null on an imported key. Sensitive is not encrypted: secure the state
+  backend and saved plans. If keys must never enter state, issue them outside
+  Terraform and import the IDs.
+  Configure `ip_allowlist` with the application's egress addresses or CIDRs
+  and `allowed_countries` with country codes. On an existing key, omitting a
+  list preserves it; `[]` removes that restriction. A new key receives its
+  network rules and pause status in the initial write.
+
+  **Rotation:** Create a second, uniquely named key at a separate resource
+  address in the intended workspace. Declare both lists, `paused`, `byok_mode`
+  and any other limits explicitly. Switch and verify the application before
+  revoking the old key.
+  If using `-replace`, declare those controls first and plan with refresh
+  enabled. Terraform can revoke the old key before minting the new one.
+  The replacement cannot inherit omitted controls, and without up-to-date
+  private state the provider cannot detect missing lists on a forced replacement.
+
+* `aireserve_trace_export_destination.secret_wo`, `aireserve_provider_key.key_wo`
+  and `aireserve_cloud_account.secret_wo` are write-only (Terraform 1.11.1+): they
+  never enter plan or state. Change `secret_wo_version` / `key_wo_version` to
+  send a new value. To adopt a provider key or cloud account without rotating,
+  import by provider or platform, declaring only `model_provider` or `platform`
+  and `auth_kind`, respectively. Omit the secret and version until rotation.
+  Changing cloud settings requires a new version and the complete connection.
+  Supply secrets from ephemeral variables or ephemeral resources so they
+  never land in a saved plan file either.
+
+## Credential workspaces
+
+Use `aireserve_credential_workspace` for a custom credential boundary.
+Declare one `aireserve_credential_workspace_grant` per user or team. Direct
+grants and grants through any of a person's exact teams add up. For local
+accounts, the portal manages additional access teams. `aireserve_member.team_id`
+and `data.aireserve_team_members` describe home teams, not every access path.
+
+Set `workspace_id` on the inference key, provider key and cloud account.
+Omit it for the default workspace. Import inference
+keys by UUID and custom provider keys and accounts by `<workspace UUID>/<slug>`.
+Use a separate resource to change ownership, model provider or cloud platform.
+Create or import the new credential before removing the old one. A workspace
+with retained key history cannot be destroyed, even after revocation.
+
+Choose `byok_mode = "required"` to prevent a key from using platform billing.
+Provider key allowlists narrow eligibility without changing model access.
+Policy changes and in-place rotations require a gateway that advertises
+`expectedPolicy`. If another administrator changes the policy after planning,
+refresh and review a new plan before retrying. Rotate with `key_wo_version`;
+forced replacement can delete a credential before the new write is verified.
+For example, if Research grants access to a workspace but Engineering is a
+member's home team, their personal key still matches Engineering for BYOK
+and trace team filters. A team key uses its owning team.
+
+A trace destination can filter by `allowed_workspace_ids`, `allowed_team_ids`,
+`allowed_api_key_ids` and `allowed_models` together. Set `sampling_rate` from
+0 to 1, or start paused with `enabled = false`. Review changes that remove
+filters: importing preserves undeclared filters, removing one Terraform
+previously applied clears it.
+
+## Singletons
+
+`aireserve_organization_spend_cap`, `aireserve_unassigned_pool_cap`,
+`aireserve_organization_branding`, `aireserve_routing`,
+`aireserve_organization_settings`, `aireserve_model_governance`,
+`aireserve_model_jurisdiction_policy` and `aireserve_organization_guardrails`
+describe settings the organization always
+has; their id is fixed (`organization` or `unassigned`) and they are imported
+with it. Destroying one clears the setting it holds, except `aireserve_routing`,
+`aireserve_organization_settings`, `aireserve_model_governance`,
+`aireserve_model_jurisdiction_policy` and
+`aireserve_organization_guardrails`, which leave the organization as it is.
+`aireserve_organization_settings` manages only declared arguments. For
+`aireserve_routing`, declare an imported `byo_endpoint` or `default_model_id`
+to keep it. Review the full model governance and guardrail policy before the
+first apply: omitted rules can be cleared.
+
+## Levels
+
+Data rules (`aireserve_team_data_rules`, `aireserve_member_data_rules`,
+`aireserve_api_key_data_rules`) and request guardrails
+(`aireserve_team_guardrails`, `aireserve_member_guardrails`,
+`aireserve_api_key_guardrails`) are one resource per level below the
+organization. A level declares only what it tightens; what reaches it from
+above holds regardless, and the computed attributes (`applies`, `effective`,
+`effective_from`) say what holds there. Destroying one sets the level back to
+inherit. Read the effective policy with `data.aireserve_guardrails` or list
+all declarations with `data.aireserve_guardrail_rules`.
+
+## SCIM
+
+Enable provisioning in the portal and give the one-time token to the identity
+provider. Terraform reads pushed groups with `aireserve_scim_groups`; it does
+not manage the token or roster. A directory-managed `aireserve_member` has
+`managed_by` set and is read-only in Terraform.
+
+Use `aireserve_scim_group_mapping` for each group and team pair. Every active
+mapping in the enabled directory contributes workspace access. Lower
+`precedence` wins for the single home team used for billing and policy.
+Removing a mapping ends that access path even with `keep_members = true`.
+Disabling the directory pauses group-based access but leaves direct user
+grants intact.
+
+`aireserve_scim_org_role_mapping` sets role precedence separately. Use
+`aireserve_scim_role_mapping_enabled` (import ID `organization`) only
+after verifying admin group membership and precedence. Enabling immediately
+reconciles roles. Apply `enabled = false` to stop applying role mappings;
+destroying the resource leaves the switch and directory untouched.
 
 ## Errors
 

@@ -1,0 +1,1 @@
+terraform import aireserve_model_jurisdiction_policy.org organization

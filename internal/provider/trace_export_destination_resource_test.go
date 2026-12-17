@@ -14,13 +14,13 @@ func TestTraceExportDestinationLifecycle(t *testing.T) {
 	otlp := func(name, secret, version, enabled string) string {
 		return h.config(`
 resource "aireserve_trace_export_destination" "hc" {
-  kind           = "otlp"
-  name           = "` + name + `"
-  endpoint       = "https://api.honeycomb.io"
-  auth_header    = "x-honeycomb-team"
-  secret         = "` + secret + `"
-  secret_version = "` + version + `"
-  enabled        = ` + enabled + `
+  kind              = "otlp"
+  name              = "` + name + `"
+  endpoint          = "https://api.honeycomb.io"
+  auth_header       = "x-honeycomb-team"
+  secret_wo         = "` + secret + `"
+  secret_wo_version = "` + version + `"
+  enabled           = ` + enabled + `
 }`)
 	}
 	resource.Test(t, resource.TestCase{
@@ -33,7 +33,7 @@ resource "aireserve_trace_export_destination" "hc" {
 					statecheck.ExpectKnownValue("aireserve_trace_export_destination.hc", tfjsonpath.New("secret_suffix"), knownvalue.StringExact("aaaa")),
 					statecheck.ExpectKnownValue("aireserve_trace_export_destination.hc", tfjsonpath.New("enabled"), knownvalue.Bool(true)),
 					// Write-only: the secret is never in state, even as a sensitive value.
-					statecheck.ExpectKnownValue("aireserve_trace_export_destination.hc", tfjsonpath.New("secret"), knownvalue.Null()),
+					statecheck.ExpectKnownValue("aireserve_trace_export_destination.hc", tfjsonpath.New("secret_wo"), knownvalue.Null()),
 				},
 			},
 			// A changed secret with the same version is invisible: no update call.
@@ -60,7 +60,7 @@ resource "aireserve_trace_export_destination" "hc" {
 				ResourceName:            "aireserve_trace_export_destination.hc",
 				ImportState:             true,
 				ImportStateVerify:       true,
-				ImportStateVerifyIgnore: []string{"secret_version"},
+				ImportStateVerifyIgnore: []string{"secret_wo_version"},
 			},
 		},
 	})
@@ -91,7 +91,7 @@ resource "aireserve_trace_export_destination" "dd" {
   site    = "datadoghq.eu"
   service = "gateway"
   tags    = ["env:prod", "team:platform"]
-  secret  = "dd-api-key-1234"
+  secret_wo = "dd-api-key-1234"
 }
 data "aireserve_trace_export_destination" "dd" { id = aireserve_trace_export_destination.dd.id }`),
 				ConfigStateChecks: []statecheck.StateCheck{
@@ -109,7 +109,7 @@ resource "aireserve_trace_export_destination" "dd" {
   kind   = "webhook"
   name   = "Datadog"
   url    = "https://hooks.example.com/aireserve"
-  secret = "webhook-signing-secret-1234"
+  secret_wo = "webhook-signing-secret-1234"
 }`),
 				ConfigStateChecks: []statecheck.StateCheck{
 					statecheck.ExpectKnownValue("aireserve_trace_export_destination.dd", tfjsonpath.New("kind"), knownvalue.StringExact("webhook")),

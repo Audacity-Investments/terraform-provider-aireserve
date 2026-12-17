@@ -3,18 +3,22 @@
 page_title: "aireserve_api_key Data Source - AI Reserve"
 subcategory: ""
 description: |-
-  One API key by id (get_client_api_key): its metadata and masked prefix, never the secret.
+  One API key by UUID across credential workspaces (get_client_api_key): its workspace, metadata and masked prefix, never the secret.
 ---
 
 # aireserve_api_key (Data Source)
 
-One API key by id (`get_client_api_key`): its metadata and masked prefix, never the secret.
+One API key by UUID across credential workspaces (`get_client_api_key`): its workspace, metadata and masked prefix, never the secret.
 
 ## Example Usage
 
 ```terraform
 data "aireserve_api_key" "ci" {
-  id = "key_…"
+  id = "5ac12345-0000-4000-8000-000000000001"
+}
+
+output "ci_key_workspace" {
+  value = data.aireserve_api_key.ci.workspace_id # null for default
 }
 
 output "ci_key_paused" {
@@ -32,14 +36,47 @@ output "ci_key_paused" {
 ### Read-Only
 
 - `active` (Boolean) False once revoked.
+- `allowed_countries` (Set of String) Allowed country codes; empty when only organization rules apply.
+- `byok_mode` (String) The key's BYOK mode: `inherit`, `disabled`, `preferred` or `required`.
 - `category` (String)
 - `compaction_enabled` (Boolean)
 - `compute_access` (String) `none`, `read` or `manage`.
 - `created_at` (String)
+- `end_customer_id` (String) The end customer a customer key reports under; null otherwise.
+- `expired` (Boolean) `true` once `expires_at` has passed.
+- `expires_at` (String) When the key stops working; null when it does not expire.
+- `ip_allowlist` (Set of String) Stored source CIDRs; empty when unrestricted.
 - `last_used_at` (String)
+- `limit_remaining_usd` (Number) What the key may still spend in the current window; null without a limit.
+- `limit_reset` (String) `daily`, `weekly`, `monthly`, or null when the limit never resets.
+- `limit_usd` (Number) The key's own spend ceiling; null without one.
 - `masked_key` (String) `prefix…suffix`.
 - `name` (String)
 - `paused` (Boolean)
+- `rate_limit` (Attributes) The key's own rate limits. Null when none of the four is set. (see [below for nested schema](#nestedatt--rate_limit))
 - `scope` (String) `organization`, `user` or `team`.
+- `tags` (Attributes List) The key's labels. (see [below for nested schema](#nestedatt--tags))
 - `team_id` (String) The owning team; null for organization and member keys.
 - `user_id` (String) The bound member; null for organization and team keys.
+- `window_started_at` (String) Start of the current window; null when the limit never resets or there is none.
+- `window_usage_usd` (Number) What the key spent in the current window; 0 without a limit.
+- `workspace_id` (String) The owning credential workspace UUID; null for the default workspace.
+
+<a id="nestedatt--rate_limit"></a>
+### Nested Schema for `rate_limit`
+
+Read-Only:
+
+- `requests_per_day` (Number)
+- `requests_per_minute` (Number)
+- `tokens_per_day` (Number)
+- `tokens_per_minute` (Number)
+
+
+<a id="nestedatt--tags"></a>
+### Nested Schema for `tags`
+
+Read-Only:
+
+- `key` (String)
+- `value` (String)

@@ -3,12 +3,12 @@
 page_title: "aireserve_team_budget Resource - AI Reserve"
 subcategory: ""
 description: |-
-  A team's budget allocation (set_team_cap, set_team_keys_budget, remove_team_cap): the total its subtree may spend per period and, optionally, what the team's own shared keys may spend of it. The period (daily, monthly, total) is the organization's. Destroying the resource lifts the allocation and the team keys budget together, and is refused while a member of the team still holds a personal spend cap. One budget per team; import by team id.
+  A team's budget allocation (set_team_cap, set_team_keys_budget, remove_team_cap): the total its subtree may spend per period and, optionally, what the team's own shared keys may spend of it and the team's rate limits. The period (daily, monthly, total) is the organization's. Destroying the resource lifts the allocation, the team keys budget and the rate limits together, and is refused while a member of the team still holds a personal spend cap. One budget per team; import by team id.
 ---
 
 # aireserve_team_budget (Resource)
 
-A team's budget allocation (`set_team_cap`, `set_team_keys_budget`, `remove_team_cap`): the total its subtree may spend per period and, optionally, what the team's own shared keys may spend of it. The period (daily, monthly, total) is the organization's. Destroying the resource lifts the allocation and the team keys budget together, and is refused while a member of the team still holds a personal spend cap. One budget per team; import by team id.
+A team's budget allocation (`set_team_cap`, `set_team_keys_budget`, `remove_team_cap`): the total its subtree may spend per period and, optionally, what the team's own shared keys may spend of it and the team's rate limits. The period (daily, monthly, total) is the organization's. Destroying the resource lifts the allocation, the team keys budget and the rate limits together, and is refused while a member of the team still holds a personal spend cap. One budget per team; import by team id.
 
 ## Example Usage
 
@@ -19,6 +19,12 @@ resource "aireserve_team_budget" "platform" {
 
   # Optional: what the team's own API keys may spend of the allocation.
   team_keys_budget_usd = 2000
+
+  # Optional: rate limits for every request under the team.
+  rate_limit = {
+    requests_per_minute = 300
+    tokens_per_minute   = 1000000
+  }
 }
 ```
 
@@ -32,6 +38,7 @@ resource "aireserve_team_budget" "platform" {
 
 ### Optional
 
+- `rate_limit` (Attributes) The team's rate limits, for every request under it; they ride on the budget row, so they go with it. If the team already has limits, import its budget before omitting `rate_limit` so the plan shows which limits will be removed. Requests and tokens per calendar minute and per UTC day, each a whole number or left out for no limit of that kind (`0` refuses every request). A request past a window is refused with `429 RATE_LIMIT_EXCEEDED` and a `Retry-After` to the window's end. Token windows are checked against what the window already holds and counted after the response, so one request may overshoot them. Declare at least one of the four; leave the block out for no limits of its own. (see [below for nested schema](#nestedatt--rate_limit))
 - `team_keys_budget_usd` (Number) What the team's own API keys may spend of the allocation, in USD. Omit for no separate budget (the keys share the team's headroom with its people).
 
 ### Read-Only
@@ -39,6 +46,16 @@ resource "aireserve_team_budget" "platform" {
 - `budget_period` (String) `daily`, `monthly` or `total`: the organization's period, read back.
 - `id` (String) The team id (a team has one budget).
 - `spend_usd` (Number) Spend across the subtree this period, as of the last read.
+
+<a id="nestedatt--rate_limit"></a>
+### Nested Schema for `rate_limit`
+
+Optional:
+
+- `requests_per_day` (Number) Requests per UTC day.
+- `requests_per_minute` (Number) Requests per calendar minute.
+- `tokens_per_day` (Number) Tokens per UTC day.
+- `tokens_per_minute` (Number) Tokens (prompt and completion) per calendar minute.
 
 ## Import
 

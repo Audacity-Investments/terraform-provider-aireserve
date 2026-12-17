@@ -36,5 +36,16 @@ output "platform_allocation_usd" {
 - `member_count` (Number)
 - `name` (String)
 - `parent_team_id` (String) Null for a top-level team.
+- `rate_limit` (Attributes) The team's rate limits. Null when none of the four is set. (see [below for nested schema](#nestedatt--rate_limit))
 - `spend_usd` (Number) Spend across the subtree this period.
 - `team_keys_budget_usd` (Number) What the team's own keys may spend of it; null when none is set.
+
+<a id="nestedatt--rate_limit"></a>
+### Nested Schema for `rate_limit`
+
+Read-Only:
+
+- `requests_per_day` (Number)
+- `requests_per_minute` (Number)
+- `tokens_per_day` (Number)
+- `tokens_per_minute` (Number)
