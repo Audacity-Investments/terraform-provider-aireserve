@@ -1030,8 +1030,9 @@ var organizationSettingsDataSource = &listDataSource{
 
 var modelGovernanceDataSource = &listDataSource{
 	suffix: "model_governance",
-	description: "The organization's model governance (`get_model_governance`): the selection lock and the " +
-		"allow-only and block lists of models, makers and serving providers every scope inherits.",
+	description: "The organization's model governance (`get_model_governance`, with the blocked providers completed from " +
+		"`get_routing_overview`): the selection lock and the allow-only and block lists of models, makers and " +
+		"serving providers every scope inherits.",
 	attributes: map[string]schema.Attribute{
 		"selection_locked":  cBool("Members cannot change the model in chat."),
 		"allowed_models":    cStrings("Allow-only model ids; null when there is no allow list."),
@@ -1039,7 +1040,7 @@ var modelGovernanceDataSource = &listDataSource{
 		"allowed_makers":    cStrings("Allow-only makers; null when there is no allow list."),
 		"blocked_makers":    cStrings("Blocked makers; null when none."),
 		"allowed_providers": cStrings("Allow-only serving provider slugs; null when any provider may serve."),
-		"blocked_providers": cStrings("Blocked serving provider slugs; null when none."),
+		"blocked_providers": cStrings("Every blocked serving provider slug, pooled providers excluded in the provider preference included; null when none."),
 		"default_model_id":  cString("The organization's default chat model; null for the platform default."),
 	},
 	read: func(ctx context.Context, client *admin.Client, diags *diag.Diagnostics) any {
@@ -1047,6 +1048,13 @@ var modelGovernanceDataSource = &listDataSource{
 		if _, ok := call(ctx, client, "get_model_governance", map[string]any{}, &read, diags); !ok {
 			return nil
 		}
+		// The whole block list: get_model_governance leaves out the pooled
+		// providers, which are the provider preference's exclusions.
+		excluded, ok := excludedProviders(ctx, client, diags)
+		if !ok {
+			return nil
+		}
+		read.BlockedProviders = withUndeclared(read.BlockedProviders, excluded, nil)
 		var model governanceModel
 		model.set(ctx, &read, diags)
 		return &model

@@ -113,7 +113,8 @@ resource "aireserve_routing" "org" {
 			// An import reads everything, the configuration above left the preset's weights undeclared.
 			{
 				ResourceName: "aireserve_routing.org", ImportState: true, ImportStateId: "organization", ImportStateVerify: true,
-				ImportStateVerifyIgnore: []string{"provider_preference.weights"},
+				// An import takes over no exclusion: they may be another resource's.
+				ImportStateVerifyIgnore: []string{"provider_preference.weights", "provider_preference.excluded_providers"},
 			},
 			// Drift: the preference changed by hand is planned back.
 			{
@@ -350,18 +351,24 @@ resource "aireserve_routing" "org" {
 }
 
 // Fail a single operation without touching the fake's stored settings.
-func routingFailure(t *testing.T, h *harness, op string) (string, func()) {
+// routingFailure fails one call of op once armed: the first, or the one
+// after `skip` calls that are let through.
+func routingFailure(t *testing.T, h *harness, op string, skip ...int) (string, func()) {
 	t.Helper()
-	var fail atomic.Bool
+	var remaining atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.URL.Path == "/v1/admin/"+op && fail.Swap(false) {
+		if req.URL.Path == "/v1/admin/"+op && remaining.Load() > 0 && remaining.Add(-1) == 0 {
 			w.WriteHeader(http.StatusServiceUnavailable)
 			return
 		}
 		h.fake.handle(w, req)
 	}))
 	t.Cleanup(server.Close)
-	return server.URL, func() { fail.Store(true) }
+	calls := int64(1)
+	if len(skip) > 0 {
+		calls += int64(skip[0])
+	}
+	return server.URL, func() { remaining.Store(calls) }
 }
 
 func TestRoutingCreateFailureState(t *testing.T) {
@@ -448,17 +455,20 @@ func TestRoutingUndoPartialUpdateWithoutRefresh(t *testing.T) {
 }`
 	for _, tc := range []struct {
 		name, op                                string
+		skip                                    int
 		reverse                                 bool
 		modelWrites, tuningWrites, sets, clears int
 	}{
-		{"selections only", "update_router_tuning", false, 2, 1, 0, 0},
-		{"both router writes", "set_router_endpoint", false, 2, 3, 0, 0},
-		{"endpoint saved", "get_routing_overview", false, 2, 3, 1, 1},
-		{"endpoint cleared", "get_routing_overview", true, 3, 3, 2, 1},
+		{"selections only", "update_router_tuning", 0, false, 2, 1, 0, 0},
+		{"both router writes", "set_router_endpoint", 0, false, 2, 3, 0, 0},
+		// The provider preference write reads the overview once for the
+		// exclusions it must keep; the read that fails is the final one.
+		{"endpoint saved", "get_routing_overview", 1, false, 2, 3, 1, 1},
+		{"endpoint cleared", "get_routing_overview", 1, true, 3, 3, 2, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			url, fail := routingFailure(t, h, tc.op)
+			url, fail := routingFailure(t, h, tc.op, tc.skip)
 			t.Setenv(admin.BaseURLEnv, url)
 			before, after := h.config(initial), h.config(changed)
 			if tc.reverse {

@@ -36,7 +36,7 @@ resource "aireserve_model_governance" "org" {
 			{
 				PreConfig: func() {
 					h.fake.mu.Lock()
-					h.fake.settings.blockedProviders = []string{"fireworks", "vertex"}
+					h.fake.settings.blockedProviders = []string{"vertex"}
 					h.fake.mu.Unlock()
 				},
 				Config: reordered,

@@ -213,7 +213,14 @@ func (m *routingModel) set(ctx context.Context, read *routingRead, diags *diag.D
 				Price: types.Int64Value(p.Weights.Price), Latency: types.Int64Value(p.Weights.Latency), Reliability: types.Int64Value(p.Weights.Reliability),
 			}, diags)
 		}
-		pp.ExcludedProviders = policyList(pp.ExcludedProviders, p.ExcludedProviders)
+		// Of the exclusions, only the ones this resource holds: the rest are
+		// aireserve_model_governance's or the portal's (provider_block_list.go).
+		// The data source, which holds nothing, shows them all (`all`).
+		excluded := p.ExcludedProviders
+		if !all {
+			excluded = stillExcluded(stringsOf(ctx, pp.ExcludedProviders, diags), excluded)
+		}
+		pp.ExcludedProviders = policyList(pp.ExcludedProviders, excluded)
 		pp.KeepConversationOnProvider = types.BoolValue(p.KeepConversationOnProvider)
 		pp.PinnedProvider = stringOrNull(p.PinnedProvider)
 		if p.ProviderShares == nil {
@@ -339,9 +346,13 @@ func (r *routingResource) Schema(_ context.Context, _ resource.SchemaRequest, re
 						},
 					},
 					"excluded_providers": schema.ListAttribute{
-						MarkdownDescription: "Serving-provider slugs never to serve this organization.",
-						ElementType:         types.StringType,
-						Optional:            true,
+						MarkdownDescription: "Pooled serving-provider slugs (`same_weights_pool` on `aireserve_providers`) never to serve this organization. " +
+							"These are the pooled part of the organization's block list, which `aireserve_model_governance.blocked_providers` " +
+							"also writes. This resource adds the providers it declares and removes the ones it stops declaring; one blocked " +
+							"elsewhere is left in place and is not reported here, and an import takes over none. Declare each provider in " +
+							"one of the two resources.",
+						ElementType: types.StringType,
+						Optional:    true,
 					},
 					"keep_conversation_on_provider": schema.BoolAttribute{
 						MarkdownDescription: "Keep a conversation on one provider; `false` re-decides every request.",
@@ -478,10 +489,20 @@ func (r *routingResource) setDefaultModel(ctx context.Context, model types.Strin
 	return ok
 }
 
-func (r *routingResource) setProviderPreference(ctx context.Context, object types.Object, diags *diag.Diagnostics) bool {
-	var pp providerPreferenceModel
+func (r *routingResource) setProviderPreference(ctx context.Context, object, prior types.Object, diags *diag.Diagnostics) bool {
+	var pp, held providerPreferenceModel
 	if !as(ctx, object, &pp, diags) {
 		return !diags.HasError()
+	}
+	as(ctx, prior, &held, diags)
+	// update_provider_preference replaces every exclusion, so the ones this
+	// resource did not hold are sent along with the declared ones: a provider
+	// blocked through aireserve_model_governance stays blocked.
+	blockListMu.Lock()
+	defer blockListMu.Unlock()
+	current, ok := excludedProviders(ctx, r.client, diags)
+	if !ok {
+		return false
 	}
 	preset := pp.Preset.ValueString()
 	input := map[string]any{"preset": preset, "keepConversationOnProvider": pp.KeepConversationOnProvider.ValueBool()}
@@ -489,11 +510,8 @@ func (r *routingResource) setProviderPreference(ctx context.Context, object type
 	if as(ctx, pp.Weights, &w, diags) {
 		input["weights"] = map[string]any{"price": w.Price.ValueInt64(), "latency": w.Latency.ValueInt64(), "reliability": w.Reliability.ValueInt64()}
 	}
-	excluded := stringsOf(ctx, pp.ExcludedProviders, diags)
-	if excluded == nil {
-		excluded = []string{}
-	}
-	input["excludedProviders"] = excluded
+	declared := stringsOf(ctx, pp.ExcludedProviders, diags)
+	input["excludedProviders"] = pooledWrite(r.client, blockListRouting, declared, current, stringsOf(ctx, held.ExcludedProviders, diags))
 	// The pin is declared state: sent as the value or as null, so a pin set by
 	// hand is cleared rather than silently kept. A split never carries one.
 	if known(pp.PinnedProvider) {
@@ -509,8 +527,11 @@ func (r *routingResource) setProviderPreference(ctx context.Context, object type
 	if diags.HasError() {
 		return false
 	}
-	_, ok := call(ctx, r.client, "update_provider_preference", input, nil, diags)
-	return ok
+	if _, ok = call(ctx, r.client, "update_provider_preference", input, nil, diags); !ok {
+		return false
+	}
+	noteDeclared(r.client, blockListRouting, declared)
+	return true
 }
 
 func (r *routingResource) setTierSwitching(ctx context.Context, object types.Object, diags *diag.Diagnostics) bool {
@@ -686,7 +707,7 @@ func (r *routingResource) apply(ctx context.Context, planned tfsdk.Plan, state *
 		}
 	}
 	if known(plan.ProviderPreference) && !plan.ProviderPreference.Equal(prior.ProviderPreference) {
-		if !r.setProviderPreference(ctx, plan.ProviderPreference, d) || !record(pathRoot("provider_preference"), plan.ProviderPreference) {
+		if !r.setProviderPreference(ctx, plan.ProviderPreference, prior.ProviderPreference, d) || !record(pathRoot("provider_preference"), plan.ProviderPreference) {
 			return
 		}
 	}
@@ -734,6 +755,13 @@ func (r *routingResource) ImportState(ctx context.Context, req resource.ImportSt
 		Router: types.ObjectNull(routerTypes), ByoEndpoint: types.ObjectNull(byoEndpointTypes),
 	}
 	model.set(ctx, &read, &resp.Diagnostics, true)
+	// An import takes over none of the exclusions: they may be
+	// aireserve_model_governance's, and the apply after it must remove none.
+	var pp providerPreferenceModel
+	if as(ctx, model.ProviderPreference, &pp, &resp.Diagnostics) {
+		pp.ExcludedProviders = types.ListNull(types.StringType)
+		model.ProviderPreference = objectOf(ctx, providerPreferenceTypes, pp, &resp.Diagnostics)
+	}
 	if resp.Diagnostics.HasError() {
 		return
 	}

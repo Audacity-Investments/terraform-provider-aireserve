@@ -3,7 +3,7 @@ terraform {
   required_providers {
     aireserve = {
       source  = "Audacity-Investments/aireserve"
-      version = "= 0.6.0"
+      version = "= 0.6.1"
     }
   }
 }

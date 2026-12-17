@@ -3,12 +3,12 @@
 page_title: "aireserve_model_governance Resource - AI Reserve"
 subcategory: ""
 description: |-
-  The organization's model governance (get_model_governance, set_model_governance, set_allowed_providers, set_blocked_providers): whether members may pick models themselves, and the allow-only and block lists of models, makers and serving providers that every team, person and key inherits and may only narrow. The resource declares the whole governance: a list left out is none, and selection_locked defaults to false. A singleton, id organization; import with that id. Destroying the resource leaves governance in place. To lift all rules managed here, set selection_locked = false, clear all six lists and apply before destroying the resource. The organization's default model is aireserve_routing.default_model_id.
+  The organization's model governance (get_model_governance, set_model_governance, set_allowed_providers, set_blocked_providers): whether members may pick models themselves, and the allow-only and block lists of models, makers and serving providers that every team, person and key inherits and may only narrow. The resource declares the whole governance: a list left out is none, and selection_locked defaults to false. A singleton, id organization; import with that id. Destroying the resource leaves governance in place. To lift all rules managed here, set selection_locked = false, clear all six lists and apply before destroying the resource. blocked_providers shares its pooled providers with aireserve_routing; see that attribute. The organization's default model is aireserve_routing.default_model_id.
 ---
 
 # aireserve_model_governance (Resource)
 
-The organization's model governance (`get_model_governance`, `set_model_governance`, `set_allowed_providers`, `set_blocked_providers`): whether members may pick models themselves, and the allow-only and block lists of models, makers and serving providers that every team, person and key inherits and may only narrow. The resource declares the whole governance: a list left out is none, and `selection_locked` defaults to `false`. A singleton, id `organization`; import with that id. Destroying the resource leaves governance in place. To lift all rules managed here, set `selection_locked = false`, clear all six lists and apply before destroying the resource. The organization's default model is `aireserve_routing.default_model_id`.
+The organization's model governance (`get_model_governance`, `set_model_governance`, `set_allowed_providers`, `set_blocked_providers`): whether members may pick models themselves, and the allow-only and block lists of models, makers and serving providers that every team, person and key inherits and may only narrow. The resource declares the whole governance: a list left out is none, and `selection_locked` defaults to `false`. A singleton, id `organization`; import with that id. Destroying the resource leaves governance in place. To lift all rules managed here, set `selection_locked = false`, clear all six lists and apply before destroying the resource. `blocked_providers` shares its pooled providers with `aireserve_routing`; see that attribute. The organization's default model is `aireserve_routing.default_model_id`.
 
 ## Example Usage
 
@@ -22,7 +22,10 @@ resource "aireserve_model_governance" "org" {
   allowed_makers    = ["Anthropic", "OpenAI"] # as the catalog spells them
   blocked_models    = ["gpt-5-pro"]
   allowed_providers = ["anthropic", "openai", "bedrock"]
-  blocked_providers = ["deepinfra"]
+  # Any provider slug. A pooled one (same_weights_pool on aireserve_providers,
+  # such as deepinfra) is stored with the exclusions aireserve_routing writes:
+  # declare each provider in one of the two resources.
+  blocked_providers = ["deepinfra", "vertex"]
 }
 
 # Destroy leaves the policy in place. To lift all restrictions, first apply
@@ -39,7 +42,7 @@ resource "aireserve_model_governance" "org" {
 - `allowed_providers` (List of String) Allow **only** these serving providers, by slug as `aireserve_providers` lists them (`anthropic`, `openai`, `bedrock`, `vertex`, `azure`, `fireworks`, `together`, `deepinfra`, ...). Left out: any provider.
 - `blocked_makers` (List of String) Refuse every chat and text model from these makers, spelled as the catalog spells them.
 - `blocked_models` (List of String) Refuse these model ids organization-wide, up to 100.
-- `blocked_providers` (List of String) Block these serving providers, by slug. A blocked provider that was pinned in routing is unpinned.
+- `blocked_providers` (List of String) Block these serving providers, by slug. A blocked provider that was pinned in routing is unpinned. A pooled provider (`same_weights_pool` on `aireserve_providers`, for example `deepinfra`) is stored as one of the provider preference's exclusions, the list `aireserve_routing` writes as `excluded_providers`. This resource adds the pooled providers it declares and removes the ones it stops declaring; one excluded elsewhere is left in place and is not reported here, and an import takes over none. `data.aireserve_model_governance` lists every blocked provider.
 - `selection_locked` (Boolean) `true` keeps members on the organization's default model in chat: the model picker is read-only.
 
 ### Read-Only

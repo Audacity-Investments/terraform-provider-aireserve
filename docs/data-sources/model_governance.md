@@ -3,12 +3,12 @@
 page_title: "aireserve_model_governance Data Source - AI Reserve"
 subcategory: ""
 description: |-
-  The organization's model governance (get_model_governance): the selection lock and the allow-only and block lists of models, makers and serving providers every scope inherits.
+  The organization's model governance (get_model_governance, with the blocked providers completed from get_routing_overview): the selection lock and the allow-only and block lists of models, makers and serving providers every scope inherits.
 ---
 
 # aireserve_model_governance (Data Source)
 
-The organization's model governance (`get_model_governance`): the selection lock and the allow-only and block lists of models, makers and serving providers every scope inherits.
+The organization's model governance (`get_model_governance`, with the blocked providers completed from `get_routing_overview`): the selection lock and the allow-only and block lists of models, makers and serving providers every scope inherits.
 
 ## Example Usage
 
@@ -31,7 +31,7 @@ output "allowed_providers" {
 - `allowed_providers` (List of String) Allow-only serving provider slugs; null when any provider may serve.
 - `blocked_makers` (List of String) Blocked makers; null when none.
 - `blocked_models` (List of String) Blocked model ids; null when none.
-- `blocked_providers` (List of String) Blocked serving provider slugs; null when none.
+- `blocked_providers` (List of String) Every blocked serving provider slug, pooled providers excluded in the provider preference included; null when none.
 - `default_model_id` (String) The organization's default chat model; null for the platform default.
 - `id` (String) Always `organization`.
 - `selection_locked` (Boolean) Members cannot change the model in chat.

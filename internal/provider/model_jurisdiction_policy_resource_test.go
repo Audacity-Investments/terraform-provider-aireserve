@@ -22,18 +22,18 @@ data "aireserve_model_jurisdiction_policy" "org" {
 func TestModelJurisdictionLifecycle(t *testing.T) {
 	h := newHarness(t)
 	const addr = "aireserve_model_jurisdiction_policy.org"
-	initial := h.config(jurisdictionConfig(`["US", "CA"]`, `["US"]`))
+	initial := h.config(jurisdictionConfig(`["US", "FR"]`, `["US"]`))
 	regionOnly := h.config(jurisdictionConfig("[]", `["US"]`))
 	resource.Test(t, resource.TestCase{
 		ProtoV6ProviderFactories: h.factories,
 		Steps: []resource.TestStep{
 			{Config: initial, ConfigStateChecks: []statecheck.StateCheck{
-				expectSet(addr, "allowed_origin_countries", "US", "CA"),
+				expectSet(addr, "allowed_origin_countries", "US", "FR"),
 				expectSet("data."+addr, "allowed_processing_regions", "US"),
 			}},
 			{ResourceName: addr, ImportState: true, ImportStateId: organizationID, ImportStateVerify: true},
 			{ResourceName: addr, ImportState: true, ImportStateId: "wrong", ExpectError: regexpMust("Unexpected import id")},
-			{Config: h.config(jurisdictionConfig(`["CA", "US"]`, `["US"]`)), ConfigPlanChecks: resource.ConfigPlanChecks{
+			{Config: h.config(jurisdictionConfig(`["FR", "US"]`, `["US"]`)), ConfigPlanChecks: resource.ConfigPlanChecks{
 				PreApply: []plancheck.PlanCheck{plancheck.ExpectEmptyPlan()},
 			}},
 			{Config: regionOnly, ConfigStateChecks: []statecheck.StateCheck{

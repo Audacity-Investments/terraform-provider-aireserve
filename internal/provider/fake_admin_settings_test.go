@@ -79,6 +79,11 @@ func (f *fakeAdmin) dispatchSettings(op string, in map[string]any) (reply, bool)
 			if !sameStrings(oldCountries, s.originCountries) || !sameStrings(oldRegions, s.processingRegions) {
 				return failed("Policy changed since the last read"), true
 			}
+			for _, c := range countries {
+				if c != "US" && c != "FR" && c != "CN" {
+					return refused(400, "invalid_input", `"`+c+`" isn't a supported model origin country.`), true
+				}
+			}
 			s.originCountries, s.processingRegions = countries, regions
 		}
 		return executed("Model jurisdiction", map[string]any{
@@ -271,8 +276,33 @@ func (f *fakeAdmin) dispatchSettings(op string, in map[string]any) (reply, bool)
 			}
 			return executed("allowed providers set", map[string]any{"allowedProviders": nilOrList(s.allowedProviders)}), true
 		}
-		s.blockedProviders = providers
-		return executed("blocked providers set", map[string]any{"blockedProviders": s.blockedProviders, "unpinnedProvider": nil}), true
+		// The block list is one list in two stores, as on the server: a
+		// pooled provider is one of the provider preference's exclusions,
+		// every other provider is in the governance's blockedProviders, and
+		// get_model_governance answers only the latter.
+		blocked, excluded := []string{}, []string{}
+		for _, p := range providers {
+			if fakePooledProvider(p) {
+				excluded = append(excluded, p)
+			} else {
+				blocked = append(blocked, p)
+			}
+		}
+		if shares, ok := f.org.preference["providerShares"].(map[string]any); ok {
+			for _, p := range excluded {
+				if _, in := shares[p]; in {
+					return failed(p + " takes a share of your traffic split. Remove it from the split on the Router page first."), true
+				}
+			}
+		}
+		var unpinned any
+		if pin, ok := f.org.preference["pinnedProvider"].(string); ok && contains(excluded, pin) {
+			f.org.preference["pinnedProvider"] = nil
+			unpinned = pin
+		}
+		s.blockedProviders = blocked
+		f.org.preference["excludedProviders"] = excluded
+		return executed("blocked providers set", map[string]any{"blockedProviders": providers, "unpinnedProvider": unpinned}), true
 	}
 	return reply{}, false
 }
@@ -284,6 +314,17 @@ func fakeIsMaker(name string) bool {
 		return true
 	}
 	return false
+}
+
+// fakePooledProvider reports a provider that serves open weights other
+// providers also serve: the only kind the provider preference can exclude.
+func fakePooledProvider(slug string) bool {
+	for _, p := range fakeServingProviders {
+		if p.slug == slug {
+			return p.pool
+		}
+	}
+	return slug == "baseten" || slug == "novita"
 }
 
 // fakeServingProviders is list_serving_providers' answer, sorted by label as

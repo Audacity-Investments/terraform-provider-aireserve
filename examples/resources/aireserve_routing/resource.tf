@@ -2,8 +2,10 @@ resource "aireserve_routing" "org" {
   default_model_id = "auto"
 
   provider_preference = {
+    # excluded_providers takes pooled providers only. One blocked through
+    # aireserve_model_governance stays blocked and is not listed here.
     preset                        = "cheapest"
-    excluded_providers            = ["deepinfra"]
+    excluded_providers            = ["novita"]
     keep_conversation_on_provider = true
   }
 

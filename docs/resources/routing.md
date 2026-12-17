@@ -17,8 +17,10 @@ resource "aireserve_routing" "org" {
   default_model_id = "auto"
 
   provider_preference = {
+    # excluded_providers takes pooled providers only. One blocked through
+    # aireserve_model_governance stays blocked and is not listed here.
     preset                        = "cheapest"
-    excluded_providers            = ["deepinfra"]
+    excluded_providers            = ["novita"]
     keep_conversation_on_provider = true
   }
 
@@ -88,7 +90,7 @@ Required:
 
 Optional:
 
-- `excluded_providers` (List of String) Serving-provider slugs never to serve this organization.
+- `excluded_providers` (List of String) Pooled serving-provider slugs (`same_weights_pool` on `aireserve_providers`) never to serve this organization. These are the pooled part of the organization's block list, which `aireserve_model_governance.blocked_providers` also writes. This resource adds the providers it declares and removes the ones it stops declaring; one blocked elsewhere is left in place and is not reported here, and an import takes over none. Declare each provider in one of the two resources.
 - `keep_conversation_on_provider` (Boolean) Keep a conversation on one provider; `false` re-decides every request.
 - `pinned_provider` (String) Always serve from this slug where it offers the model. Omit to clear any existing pin. Cannot be used with `split`.
 - `provider_shares` (Map of Number) Required for `split` and only valid with that preset: fixed traffic shares per provider slug, summing to 100.

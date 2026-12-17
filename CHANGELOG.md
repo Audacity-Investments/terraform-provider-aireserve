@@ -4,6 +4,29 @@ All notable changes to the `aireserve` Terraform provider. The version is
 `VERSION`; a release is the `terraform-vX.Y.Z` tag in `aireserve-sdk`, mirrored
 to `Audacity-Investments/terraform-provider-aireserve` for the Terraform Registry.
 
+## 0.6.1
+
+Fixes for the provider block list. Upgrade from 0.6.0 before declaring a
+pooled provider in `blocked_providers` or `excluded_providers`.
+
+- In 0.6.0, `aireserve_model_governance` failed to apply with a pooled
+  provider (`same_weights_pool` on `aireserve_providers`, such as `deepinfra`)
+  in `blocked_providers`: "Provider produced inconsistent result after apply".
+- In 0.6.0, changing `blocked_providers` cleared the exclusions
+  `aireserve_routing` declared, and changing `provider_preference` without
+  `excluded_providers` unblocked a pooled provider blocked through
+  `aireserve_model_governance`.
+- `blocked_providers` on `aireserve_model_governance` and
+  `provider_preference.excluded_providers` on `aireserve_routing` share one
+  list for pooled providers (`same_weights_pool` on `aireserve_providers`,
+  such as `deepinfra`). Each resource adds the pooled providers it declares
+  and removes the ones it stops declaring. Neither removes a provider the
+  other, or the portal, excluded, and neither reports one as drift. An
+  import takes over none of them. Declare each pooled provider in one of the
+  two; moving one from one resource to the other in a single apply keeps it
+  blocked. The `aireserve_model_governance` data source lists every blocked
+  provider and the `aireserve_routing` data source every exclusion.
+
 ## 0.6.0
 
 This is the first Registry release since 0.1.0. It includes the previously

@@ -906,6 +906,11 @@ func (f *fakeAdmin) dispatchOrg(op string, in map[string]any) (reply, bool) {
 		if excluded == nil {
 			excluded = []string{}
 		}
+		for _, p := range excluded {
+			if !fakePooledProvider(p) {
+				return refused(400, "invalid_input", "excludedProviders: Not a pooled serving provider"), true
+			}
+		}
 		keep := true
 		if k, ok := in["keepConversationOnProvider"].(bool); ok {
 			keep = k

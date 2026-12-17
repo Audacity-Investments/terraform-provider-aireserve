@@ -96,6 +96,7 @@ func (r *governanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"left out is none, and `selection_locked` defaults to `false`. A singleton, id `organization`; " +
 			"import with that id. Destroying the resource leaves governance in place. To lift all rules managed " +
 			"here, set `selection_locked = false`, clear all six lists and apply before destroying the resource. " +
+			"`blocked_providers` shares its pooled providers with `aireserve_routing`; see that attribute. " +
 			"The organization's default model is `aireserve_routing.default_model_id`.",
 		Attributes: map[string]schema.Attribute{
 			"id": schema.StringAttribute{
@@ -114,7 +115,11 @@ func (r *governanceResource) Schema(_ context.Context, _ resource.SchemaRequest,
 			"allowed_makers":    list("Allow **only** chat and text models from these makers, including models they add later. Maker names as the catalog spells them: `Anthropic`, `OpenAI`, `Google`, `xAI`, `Meta`, `Mistral`, `DeepSeek`.", 50),
 			"blocked_makers":    list("Refuse every chat and text model from these makers, spelled as the catalog spells them.", 50),
 			"allowed_providers": list("Allow **only** these serving providers, by slug as `aireserve_providers` lists them (`anthropic`, `openai`, `bedrock`, `vertex`, `azure`, `fireworks`, `together`, `deepinfra`, ...). Left out: any provider.", 50),
-			"blocked_providers": list("Block these serving providers, by slug. A blocked provider that was pinned in routing is unpinned.", 50),
+			"blocked_providers": list("Block these serving providers, by slug. A blocked provider that was pinned in routing is unpinned. "+
+				"A pooled provider (`same_weights_pool` on `aireserve_providers`, for example `deepinfra`) is stored as one of the "+
+				"provider preference's exclusions, the list `aireserve_routing` writes as `excluded_providers`. This resource adds the "+
+				"pooled providers it declares and removes the ones it stops declaring; one excluded elsewhere is left in place and is "+
+				"not reported here, and an import takes over none. `data.aireserve_model_governance` lists every blocked provider.", 50),
 			"default_model_id": schema.StringAttribute{
 				MarkdownDescription: "The organization's default chat model, read only here; manage it with `aireserve_routing`.",
 				Computed:            true,
@@ -127,16 +132,34 @@ func (r *governanceResource) Configure(_ context.Context, req resource.Configure
 	r.client = clientFrom(req.ProviderData, &resp.Diagnostics)
 }
 
-func (r *governanceResource) read(ctx context.Context, diags *diag.Diagnostics) (*governanceRead, bool) {
+// read is the governance as this resource holds it. get_model_governance
+// answers blockedProviders without the pooled providers (they are stored as
+// the provider preference's exclusions), so the ones `held` names are looked
+// up there and reported while they are still excluded. See
+// provider_block_list.go.
+func (r *governanceResource) read(ctx context.Context, held []string, diags *diag.Diagnostics) (*governanceRead, bool) {
 	var read governanceRead
 	if _, ok := call(ctx, r.client, "get_model_governance", map[string]any{}, &read, diags); !ok {
 		return nil, false
+	}
+	var pooled []string
+	for _, slug := range held {
+		if !containsString(read.BlockedProviders, slug) {
+			pooled = append(pooled, slug)
+		}
+	}
+	if len(pooled) > 0 {
+		excluded, ok := excludedProviders(ctx, r.client, diags)
+		if !ok {
+			return nil, false
+		}
+		read.BlockedProviders = append(read.BlockedProviders, stillExcluded(pooled, excluded)...)
 	}
 	return &read, true
 }
 
 func (r *governanceResource) finish(ctx context.Context, model *governanceModel, diags *diag.Diagnostics, state stateSetter) {
-	read, ok := r.read(ctx, diags)
+	read, ok := r.read(ctx, stringsOf(ctx, model.BlockedProviders, diags), diags)
 	if !ok {
 		return
 	}
@@ -205,12 +228,33 @@ func (r *governanceResource) apply(ctx context.Context, plan, current *governanc
 		}
 	}
 	if !same(plan.BlockedProviders, current.BlockedProviders) {
-		input := map[string]any{}
-		listOrEmpty(ctx, input, "providers", plan.BlockedProviders, diags)
-		if _, ok := call(ctx, r.client, "set_blocked_providers", input, nil, diags); !ok {
+		if !r.setBlockedProviders(ctx, plan.BlockedProviders, current.BlockedProviders, diags) {
 			return false
 		}
 	}
+	return true
+}
+
+// setBlockedProviders sends the declared block list. set_blocked_providers
+// replaces the whole list, pooled providers included, so the pooled
+// providers excluded now that this resource did not hold are sent along:
+// they are aireserve_routing's, or the Router page's, to remove.
+func (r *governanceResource) setBlockedProviders(ctx context.Context, plan, held types.List, diags *diag.Diagnostics) bool {
+	blockListMu.Lock()
+	defer blockListMu.Unlock()
+	excluded, ok := excludedProviders(ctx, r.client, diags)
+	if !ok {
+		return false
+	}
+	declared := stringsOf(ctx, plan, diags)
+	providers := pooledWrite(r.client, blockListGovernance, declared, excluded, stringsOf(ctx, held, diags))
+	if diags.HasError() {
+		return false
+	}
+	if _, ok = call(ctx, r.client, "set_blocked_providers", map[string]any{"providers": providers}, nil, diags); !ok {
+		return false
+	}
+	noteDeclared(r.client, blockListGovernance, declared)
 	return true
 }
 
@@ -241,13 +285,22 @@ func (r *governanceResource) Create(ctx context.Context, req resource.CreateRequ
 	}
 	// The governance always exists: create adopts it and sends what the
 	// configuration declares differently.
-	read, ok := r.read(ctx, &resp.Diagnostics)
+	read, ok := r.read(ctx, nil, &resp.Diagnostics)
 	if !ok {
 		return
 	}
 	var current governanceModel
 	current.set(ctx, read, &resp.Diagnostics)
 	if !r.apply(ctx, &plan, &current, &resp.Diagnostics) {
+		return
+	}
+	// Every write was acknowledged: record what was sent before the read
+	// back, so a failed read does not leave state without the providers this
+	// resource now holds (it could then never remove them).
+	plan.ID = types.StringValue(organizationID)
+	plan.DefaultModelID = current.DefaultModelID
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	r.finish(ctx, &plan, &resp.Diagnostics, &resp.State)
@@ -270,6 +323,13 @@ func (r *governanceResource) Update(ctx context.Context, req resource.UpdateRequ
 		return
 	}
 	if !r.apply(ctx, &plan, &state, &resp.Diagnostics) {
+		return
+	}
+	// As in Create: the acknowledged writes go to state before the read back.
+	plan.ID = types.StringValue(organizationID)
+	plan.DefaultModelID = state.DefaultModelID
+	resp.Diagnostics.Append(resp.State.Set(ctx, &plan)...)
+	if resp.Diagnostics.HasError() {
 		return
 	}
 	r.finish(ctx, &plan, &resp.Diagnostics, &resp.State)
